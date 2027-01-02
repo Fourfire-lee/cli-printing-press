@@ -25,22 +25,11 @@ func readSkillText(t *testing.T, rel string) string {
 	return strings.ReplaceAll(string(data), "\r\n", "\n")
 }
 
-func findLine(t *testing.T, text, contains string) string {
-	t.Helper()
-	for _, line := range strings.Split(text, "\n") {
-		if strings.Contains(line, contains) {
-			return line
-		}
-	}
-	require.Failf(t, "line not found", "no line in skill text contains %q", contains)
-	return ""
-}
-
 // findCommand returns the first bash line whose trimmed text starts with
 // prefix, so prose or comment mentions of a command are never executed.
 func findCommand(t *testing.T, text, prefix string) string {
 	t.Helper()
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, prefix) {
 			return trimmed
@@ -89,7 +78,7 @@ func TestPolishSkillUsesPerRunReportDirectory(t *testing.T) {
 	}
 
 	// No fixed /tmp/polish-<name>.json path may remain outside the explanatory comment.
-	for _, line := range strings.Split(skill, "\n") {
+	for line := range strings.SplitSeq(skill, "\n") {
 		if strings.HasPrefix(strings.TrimSpace(line), "#") {
 			continue
 		}
