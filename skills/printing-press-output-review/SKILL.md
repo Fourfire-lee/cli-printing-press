@@ -55,14 +55,22 @@ if [ ! -f "$CLI_DIR/research.json" ]; then
   fi
 fi
 
-cli-printing-press scorecard --dir "$CLI_DIR" "${RESEARCH_ARGS[@]}" --live-check --json > /tmp/output-review-livecheck.json 2>&1 || true
+# One private report directory per invocation: a fixed /tmp name let an
+# overlapping review of another CLI overwrite this run's sampled output.
+REPORT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/printing-press-output-review.XXXXXX")" || exit 1
+chmod 700 "$REPORT_DIR"
+LIVECHECK_REPORT="$REPORT_DIR/output-review-livecheck.json"
+echo "LIVECHECK_REPORT=$LIVECHECK_REPORT"
+
+cli-printing-press scorecard --dir "$CLI_DIR" "${RESEARCH_ARGS[@]}" --live-check --json > "$LIVECHECK_REPORT" 2>&1 || true
 ```
 
-If the scorecard call fails or `/tmp/output-review-livecheck.json` is empty, return the SKIP result (Step 3) without dispatching the reviewer.
+If the scorecard call fails or `$LIVECHECK_REPORT` is empty, remove the report directory (`rm -rf "$REPORT_DIR"`) and return the SKIP result (Step 3) without dispatching the reviewer. Capture the printed `LIVECHECK_REPORT=<abs-path>` for the Step 2 prompt and `REPORT_DIR` for the cleanup below.
 
 Before dispatch, read `live_check.review_status` when that field is present.
 If it is `skipped`, or `live_check.features[]` has zero entries whose `status`
-is `pass`, return `SKIP` with the reason `no eligible passing samples;
+is `pass`, remove the report directory (`rm -rf "$REPORT_DIR"`) and return
+`SKIP` with the reason `no eligible passing samples;
 plausibility not assessed`. Do not dispatch the reviewer. A skipped review is
 not a pass: never emit `status: PASS`, and never describe the outcome as a
 clean review, merely because every sampled command failed or was excluded.
@@ -73,7 +81,7 @@ Use the Agent tool (general-purpose) with this prompt contract:
 
 > Review the sampled outputs from the shipped CLI at `$CLI_DIR`. You have these ground-truth sources:
 >
-> - Sampled command output: read `/tmp/output-review-livecheck.json` and inspect the `live_check.features[]` array. Each entry has the command, example invocation, redacted stdout evidence (in `output_sample`, bounded to ~4 KiB), the redacted pass/fail reason, and a `warnings` array (populated by rule-based checks like the raw-HTML-entity detector). Treat `<redacted>` markers as privacy scrubbed values, not format bugs.
+> - Sampled command output: read the report file at `$LIVECHECK_REPORT` (the path Step 1 printed as `LIVECHECK_REPORT=...`) and inspect the `live_check.features[]` array. Each entry has the command, example invocation, redacted stdout evidence (in `output_sample`, bounded to ~4 KiB), the redacted pass/fail reason, and a `warnings` array (populated by rule-based checks like the raw-HTML-entity detector). Treat `<redacted>` markers as privacy scrubbed values, not format bugs.
 > - **Review only `status: pass` entries.** Entries with `status: fail` either crashed, timed out, or had placeholder args (`<id>`, `<url>`) that never produced real output — their sample is empty and there's nothing for you to judge.
 > - `$CLI_DIR/research.json` `novel_features` (planned behavior per feature) and `novel_features_built` (verified built commands).
 > - The CLI binary at `$CLI_DIR/<cli-name>-pp-cli` — you may invoke additional commands to gather more output when a finding needs verification.
@@ -130,6 +138,13 @@ findings: []
 ```
 
 `status: SKIP` is not a pass. Callers must report it as skipped and must not count it as a passing review.
+
+Before returning the result block, remove this invocation's report directory so
+nothing is left in temp:
+
+```bash
+rm -rf "$REPORT_DIR"
+```
 
 ## Wave B policy (current)
 

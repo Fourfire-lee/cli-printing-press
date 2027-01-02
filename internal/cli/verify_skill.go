@@ -126,8 +126,8 @@ func hasCLISourceDir(dir string) bool {
 }
 
 // canonicalFinding mirrors the Python script's finding shape so JSON merges
-// stay shape-stable for downstream consumers (polish skill reads
-// /tmp/polish-verify-skill.json).
+// stay shape-stable for downstream consumers (polish skill reads the
+// verify-skill report from its per-run POLISH_REPORT_DIR).
 type canonicalFinding struct {
 	Check               string `json:"check"`
 	Severity            string `json:"severity"`

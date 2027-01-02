@@ -435,6 +435,15 @@ After sync (or explicit skip), the rest of polish operates on `$CLI_DIR` as cano
 ```bash
 cd "$CLI_DIR"
 
+# Every diagnostic report goes into a private per-run directory. Overlapping
+# polish runs for different CLIs used to share fixed /tmp/polish-*.json names,
+# so one run could read another run's report. Capture the printed
+# POLISH_REPORT_DIR=<abs-path> for the Phase 2 and Phase 3 reads, and remove
+# the directory with rm -rf "$POLISH_REPORT_DIR" when the run ends.
+POLISH_REPORT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/printing-press-polish.XXXXXX")" || exit 1
+chmod 700 "$POLISH_REPORT_DIR"
+echo "POLISH_REPORT_DIR=$POLISH_REPORT_DIR"
+
 # Build
 go build -o "$CLI_NAME" ./cmd/"$CLI_NAME" 2>&1
 
@@ -444,8 +453,8 @@ go build -o "$CLI_NAME" ./cmd/"$CLI_NAME" 2>&1
 # (required for publish-validate's transcendence gate).
 "$PRINTING_PRESS_BIN" dogfood --dir "$CLI_DIR" $SPEC_FLAG "${RESEARCH_ARGS[@]}" 2>&1
 "$PRINTING_PRESS_BIN" verify --dir "$CLI_DIR" $SPEC_FLAG --json 2>&1
-"$PRINTING_PRESS_BIN" workflow-verify --dir "$CLI_DIR" --json > /tmp/polish-workflow-verify.json 2>&1 || true
-"$PRINTING_PRESS_BIN" verify-skill --dir "$CLI_DIR" --json > /tmp/polish-verify-skill.json 2>&1 || true
+"$PRINTING_PRESS_BIN" workflow-verify --dir "$CLI_DIR" --json > "$POLISH_REPORT_DIR/polish-workflow-verify.json" 2>&1 || true
+"$PRINTING_PRESS_BIN" verify-skill --dir "$CLI_DIR" --json > "$POLISH_REPORT_DIR/polish-verify-skill.json" 2>&1 || true
 # publish-validate is a publish-readiness gate, not a CLI-readiness gate.
 # Mid-pipeline polish runs before the main SKILL's promote step and before
 # the publish skill packages tools-manifest.json, so its prerequisites
@@ -457,7 +466,7 @@ go build -o "$CLI_NAME" ./cmd/"$CLI_NAME" 2>&1
 # CLI-level hold. Only run publish-validate when polish is the publish
 # entry point (slash-command invocation or explicit --standalone).
 if [ "$STANDALONE_MODE" = "true" ]; then
-  "$PRINTING_PRESS_BIN" publish validate --dir "$CLI_DIR" --json > /tmp/polish-publish-validate.json 2>&1 || true
+  "$PRINTING_PRESS_BIN" publish validate --dir "$CLI_DIR" --json > "$POLISH_REPORT_DIR/polish-publish-validate.json" 2>&1 || true
 fi
 # --live-check samples novel-feature outputs and populates
 # live_check.features[].warnings (Wave B entity detection) — required for
@@ -471,10 +480,10 @@ fi
 # a Calibration line means that summary raised the total. --spec changes
 # the domain denominator, which human output prints beside the total —
 # compare runs that passed the same spec.
-"$PRINTING_PRESS_BIN" scorecard --dir "$CLI_DIR" $SPEC_FLAG "${RESEARCH_ARGS[@]}" --live-check --json > /tmp/polish-scorecard.json 2>&1 || true
+"$PRINTING_PRESS_BIN" scorecard --dir "$CLI_DIR" $SPEC_FLAG "${RESEARCH_ARGS[@]}" --live-check --json > "$POLISH_REPORT_DIR/polish-scorecard.json" 2>&1 || true
 "$PRINTING_PRESS_BIN" scorecard --dir "$CLI_DIR" $SPEC_FLAG 2>&1
-"$PRINTING_PRESS_BIN" tools-audit "$CLI_DIR" --json > /tmp/polish-tools-audit-before.json 2>&1 || true
-"$PRINTING_PRESS_BIN" pii-audit "$CLI_DIR" "${PII_ARGS[@]}" --json > /tmp/polish-pii-audit-before.json 2>&1 || true
+"$PRINTING_PRESS_BIN" tools-audit "$CLI_DIR" --json > "$POLISH_REPORT_DIR/polish-tools-audit-before.json" 2>&1 || true
+"$PRINTING_PRESS_BIN" pii-audit "$CLI_DIR" "${PII_ARGS[@]}" --json > "$POLISH_REPORT_DIR/polish-pii-audit-before.json" 2>&1 || true
 go vet ./... 2>&1
 # Released gosec bundles a golang.org/x/tools that cannot read newer Go export
 # data, so on a newer toolchain it silently skips packages. polish_gosec uses an
@@ -498,14 +507,14 @@ polish_gosec() {
   "$built/gosec" -fmt=json -out="$out" ./... 2>&1 || true
   rm -rf "$built"
 }
-polish_gosec /tmp/polish-gosec-before.json
+polish_gosec "$POLISH_REPORT_DIR/polish-gosec-before.json"
 ```
 
 verify-skill and workflow-verify run alongside dogfood/verify/scorecard so polish catches the same class of failures the public-library CI catches. `publish-validate` runs only when `STANDALONE_MODE=true` (slash-command or `--standalone` Skill-tool invocation). The publish-validate leg is a hard ship-gate **for standalone polish**: in that mode polish cannot recommend `ship` or `ship-with-gaps` while `"$PRINTING_PRESS_BIN" publish validate` reports `passed: false`. Mid-pipeline polish (`STANDALONE_MODE=false`) skips publish-validate entirely — its prerequisites (manifest.printer from `git config github.user`, packaged `tools-manifest.json`, phase5 acceptance proof relocated under `$CLI_DIR/.manuscripts/<run>/proofs/`) are parent-pipeline-owned and not yet satisfied at this point; the main SKILL's Phase 6 publish flow gates on publish-validate at the correct time. See "Ship logic" below for how this affects ship_recommendation.
 
-**Live matrix qualifier.** After each `scorecard --live-check --json` run, read `/tmp/polish-scorecard.json` and record whether `live_check` actually exercised live samples. Treat it as `exercised` only when `live_check.unable` is false and at least one feature was evaluated (`passed + failed > 0`, or equivalent feature statuses). Treat `live_check.unable: true`, no `live_check`, no evaluated features, or missing credentials/token as `not_exercised`. A clean mock dogfood/verify run is still useful, but it is **not** a live matrix pass.
+**Live matrix qualifier.** After each `scorecard --live-check --json` run, read `$POLISH_REPORT_DIR/polish-scorecard.json` and record whether `live_check` actually exercised live samples. Treat it as `exercised` only when `live_check.unable` is false and at least one feature was evaluated (`passed + failed > 0`, or equivalent feature statuses). Treat `live_check.unable: true`, no `live_check`, no evaluated features, or missing credentials/token as `not_exercised`. A clean mock dogfood/verify run is still useful, but it is **not** a live matrix pass.
 
-`gosec` runs as the off-the-shelf security static-analysis leg for hand-written Go. Prefer an installed `gosec` binary when present; `polish_gosec` (defined verbatim in both the baseline and after-fix blocks) falls back to building the pinned `github.com/securego/gosec/v2/cmd/gosec@v2.29.0` against `golang.org/x/tools@v0.52.0` when no binary is installed or the installed one cannot load every package, so a clean machine on a current Go toolchain still gets a full, reproducible check without a separate setup step. Read `/tmp/polish-gosec-before.json` for the baseline finding count and issue details. If the command fails before writing JSON (including a fallback build failure, which `polish_gosec` reports on stderr with a non-zero return), or the JSON still has a non-empty `"Golang errors"` map (packages gosec could not type-check, so their findings are missing), treat the scan as a polish failure: add it to `remaining_issues`, set `ship_recommendation: hold`, and include the stderr or error summary so the next run can distinguish network/tooling failure from CLI defects. Prioritize findings in hand-authored files: whole files under `internal/cli/`, `internal/syncer/`, and `internal/store/` whose first 20 lines lack the `Generated by CLI Printing Press` header are polish-owned novel-feature code. Findings in generator-emitted files are Printing Press retro candidates unless they can be fixed durably by changing the spec and regenerating; do not hand-edit generated files just to silence gosec.
+`gosec` runs as the off-the-shelf security static-analysis leg for hand-written Go. Prefer an installed `gosec` binary when present; `polish_gosec` (defined verbatim in both the baseline and after-fix blocks) falls back to building the pinned `github.com/securego/gosec/v2/cmd/gosec@v2.29.0` against `golang.org/x/tools@v0.52.0` when no binary is installed or the installed one cannot load every package, so a clean machine on a current Go toolchain still gets a full, reproducible check without a separate setup step. Read `$POLISH_REPORT_DIR/polish-gosec-before.json` for the baseline finding count and issue details. If the command fails before writing JSON (including a fallback build failure, which `polish_gosec` reports on stderr with a non-zero return), or the JSON still has a non-empty `"Golang errors"` map (packages gosec could not type-check, so their findings are missing), treat the scan as a polish failure: add it to `remaining_issues`, set `ship_recommendation: hold`, and include the stderr or error summary so the next run can distinguish network/tooling failure from CLI defects. Prioritize findings in hand-authored files: whole files under `internal/cli/`, `internal/syncer/`, and `internal/store/` whose first 20 lines lack the `Generated by CLI Printing Press` header are polish-owned novel-feature code. Findings in generator-emitted files are Printing Press retro candidates unless they can be fixed durably by changing the spec and regenerating; do not hand-edit generated files just to silence gosec.
 
 **If Phase 1 baseline reveals the underlying CLI needs re-discovery** — broken HTML/SSR extraction, sparse capture (fewer than 5 unique endpoints in the source manuscript), wrong endpoint shapes, missing GraphQL operation hashes, or any signal that the CLI was generated from incomplete capture — polish does not normally do browser capture itself. When re-discovery is required, use the capture backends the runtime already exposes (Claude chrome-MCP `mcp__claude-in-chrome__*` and computer-use `mcp__computer-use__*`) rather than inventing a new capture flow. Re-discovery from polish is rare but real.
 
@@ -629,7 +638,7 @@ Skip this priority on CLIs where dogfood's MCP gate is already passing.
 
 ### Priority 1: Security static-analysis failures
 
-For each gosec finding in `/tmp/polish-gosec-before.json`:
+For each gosec finding in `$POLISH_REPORT_DIR/polish-gosec-before.json`:
 
 1. Read the cited file and confirm whether it is hand-authored. A whole file
    under `internal/cli/`, `internal/syncer/`, or `internal/store/` whose first
@@ -781,7 +790,7 @@ left unmodified unless `--overwrite-command-mirror` is passed.
 
 ### Priority 5.5: SKILL static-check failures (verify-skill)
 
-Read `/tmp/polish-verify-skill.json` for the full finding list. Each finding has a `check` (`flag-names`, `flag-commands`, `positional-args`, `unknown-command`, or `canonical-sections`), a `command` (the path the SKILL claimed), and a `detail` describing the mismatch. Common shapes and fixes:
+Read `$POLISH_REPORT_DIR/polish-verify-skill.json` for the full finding list. Each finding has a `check` (`flag-names`, `flag-commands`, `positional-args`, `unknown-command`, or `canonical-sections`), a `command` (the path the SKILL claimed), and a `detail` describing the mismatch. Common shapes and fixes:
 
 - **`flag-names`** — SKILL references `--foo` on a `<cli> ...` invocation but no command in `internal/cli/*.go` declares it. Either the example is wrong (fix the SKILL or remove the recipe) or the flag was deleted (decide if it should come back). **Out of scope:** flags on lines that invoke other tools (e.g. `npx -y @mvanhorn/printing-press install <api> --cli-only`, `gh pr create --base ...`, `go install ...`). The recipe-scoped flag-names check ignores those by design — never strip an external-tool flag to make verify-skill exit 0, and never replace the install instructions with a fabricated slash command. If the finding is firing on an external-tool flag anyway, that is a verify-skill bug, not a SKILL bug; report it instead of editing the SKILL.
 - **`flag-commands`** — `--foo is declared elsewhere but not on <cmd>`. The flag exists somewhere but not on the command the SKILL invoked it on. Two fixes:
@@ -821,7 +830,7 @@ Proceed to "After all fixes" only when the audit's summary line reads `no pendin
 
 Stop and:
 
-1. Run `"$PRINTING_PRESS_BIN" pii-audit "$CLI_DIR" "${PII_ARGS[@]}"` to surface pending findings (or read `/tmp/polish-pii-audit-before.json` from Phase 1's baseline). When `RESEARCH_DIR` exists, this includes that run's `research.json` and `research/*.md` with `.manuscripts/<run-id>/...` paths so accepts carry forward into `publish package`.
+1. Run `"$PRINTING_PRESS_BIN" pii-audit "$CLI_DIR" "${PII_ARGS[@]}"` to surface pending findings (or read `$POLISH_REPORT_DIR/polish-pii-audit-before.json` from Phase 1's baseline). When `RESEARCH_DIR` exists, this includes that run's `research.json` and `research/*.md` with `.manuscripts/<run-id>/...` paths so accepts carry forward into `publish package`.
 2. You must read `references/pii-polish.md` and follow its per-finding decision tree — fix real values in source with non-matching placeholders, or accept with the `category` + `evidence_context` pre-decision fields.
 3. **Accepting PII findings carries a strict contract.** Missing fields, 6+ accepts sharing a rationale, or wholesale-accepting ≥10 findings without source fixes all fail the gate. See `references/pii-polish.md` "The accept contract" and "Forbidden accept patterns" for the full rules.
 
@@ -871,10 +880,10 @@ polish_gosec() {
   "$built/gosec" -fmt=json -out="$out" ./... 2>&1 || true
   rm -rf "$built"
 }
-polish_gosec /tmp/polish-gosec-after.json
+polish_gosec "$POLISH_REPORT_DIR/polish-gosec-after.json"
 ```
 
-Record the after scores, including the live matrix qualifier from the final `scorecard --live-check --json` output. If the gosec command fails before writing `/tmp/polish-gosec-after.json`, or that report still has a non-empty `"Golang errors"` map, treat the missing or partial post-fix scan as a polish failure: add it to `remaining_issues`, set `ship_recommendation: hold`, and include the stderr summary. If verify-skill still has any `severity=error` findings, workflow-verify still reports `workflow-fail`, publish-validate still reports `passed: false` (standalone mode only — mid-pipeline polish doesn't run this check), gosec still reports unresolved findings in hand-authored novel-feature Go, pii-audit still has pending findings or gate failures, or the final live matrix qualifier is `not_exercised`, ship cannot fire (see ship logic below). For a non-exercised live matrix, add a `remaining_issues` item such as `live matrix not exercised (mock-only/no live token); run the live gate before publish`.
+Record the after scores, including the live matrix qualifier from the final `scorecard --live-check --json` output. If the gosec command fails before writing `$POLISH_REPORT_DIR/polish-gosec-after.json`, or that report still has a non-empty `"Golang errors"` map, treat the missing or partial post-fix scan as a polish failure: add it to `remaining_issues`, set `ship_recommendation: hold`, and include the stderr summary. If verify-skill still has any `severity=error` findings, workflow-verify still reports `workflow-fail`, publish-validate still reports `passed: false` (standalone mode only — mid-pipeline polish doesn't run this check), gosec still reports unresolved findings in hand-authored novel-feature Go, pii-audit still has pending findings or gate failures, or the final live matrix qualifier is `not_exercised`, ship cannot fire (see ship logic below). For a non-exercised live matrix, add a `remaining_issues` item such as `live matrix not exercised (mock-only/no live token); run the live gate before publish`.
 
 ## Ship logic
 
@@ -925,6 +934,12 @@ Recommended threshold: at >50 typed endpoints, default to recommending all four 
 After editing the spec, regenerate (or `regen-merge` the changes into the published library) so the new `mcp:` block reaches templates. Cobratree-walked novel commands continue to surface as MCP tools either way; they don't need spec changes.
 
 Rule of thumb: if your fix would still be valuable if the scorecard didn't exist, do it. If the only motivation is "to push the score," don't.
+
+Once the results are recorded, remove this run's report directory so nothing is left in temp:
+
+```bash
+rm -rf "$POLISH_REPORT_DIR"
+```
 
 ## Display delta and emit result block
 
@@ -988,7 +1003,7 @@ The three lists serve different purposes:
 
 **`gosec_*` values.** Emit the post-triage count of gosec findings that are
 still relevant to this printed CLI after generated-file triage. These values
-are intentionally not the raw `Issues[]` length from `/tmp/polish-gosec-*.json`:
+are intentionally not the raw `Issues[]` length from `$POLISH_REPORT_DIR/polish-gosec-*.json`:
 do not count generator-emitted findings that were routed to `skipped_findings`
 as retro candidates, but do count unresolved hand-authored findings that force
 `hold`.

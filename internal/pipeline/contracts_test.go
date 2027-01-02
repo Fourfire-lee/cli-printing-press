@@ -1390,8 +1390,8 @@ func TestPolishSkillBuildsGosecThatLoadsCurrentGo(t *testing.T) {
 	// Released gosec bundles an x/tools that cannot read newer Go export data;
 	// the fallback must build gosec against a pinned current x/tools.
 	assert.Contains(t, skill, "go get github.com/securego/gosec/v2/cmd/gosec@v2.29.0 golang.org/x/tools@v0.52.0")
-	assert.Contains(t, skill, "polish_gosec /tmp/polish-gosec-before.json")
-	assert.Contains(t, skill, "polish_gosec /tmp/polish-gosec-after.json")
+	assert.Contains(t, skill, `polish_gosec "$POLISH_REPORT_DIR/polish-gosec-before.json"`)
+	assert.Contains(t, skill, `polish_gosec "$POLISH_REPORT_DIR/polish-gosec-after.json"`)
 	// Each skill block runs in its own shell, so both scans carry the same
 	// definition; nothing is sourced from a shared, pre-creatable path.
 	helpers := polishGosecHelpers(skill)
